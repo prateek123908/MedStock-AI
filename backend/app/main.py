@@ -1,5 +1,5 @@
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .data import facilities, medicines, inventory, batches, consumption_history
@@ -8,7 +8,8 @@ from .engine import (
     get_expiry_alerts,
     get_redistribution_recommendations,
     get_procurement_recommendations,
-    get_decision_insights
+    get_decision_insights,
+    get_average_usage
 )
 
 app = FastAPI(
@@ -159,9 +160,9 @@ def reset_simulation():
     return {"message": "Simulation reset"}
 
 
+
 @app.post("/api/transfers")
 def create_transfers():
-
     proposals = get_redistribution_recommendations()
 
     transfer_proposals.clear()
@@ -169,7 +170,8 @@ def create_transfers():
     for proposal in proposals:
         transfer_proposals.append({
             **proposal,
-            "proposal_id": len(transfer_proposals) + 1
+            "proposal_id": len(transfer_proposals) + 1,
+            "status": "PENDING"
         })
 
     return {
@@ -181,3 +183,144 @@ def create_transfers():
 @app.get("/api/transfers")
 def get_transfers():
     return transfer_proposals
+
+
+@app.post("/api/transfers/{proposal_id}/approve")
+def approve_transfer(proposal_id: int):
+
+    proposal = next(
+        (p for p in transfer_proposals
+         if p["proposal_id"] == proposal_id),
+        None
+    )
+
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Transfer proposal not found")
+
+    if proposal["status"] != "PENDING":
+        raise HTTPException(status_code=400, detail="This proposal has already been processed")
+
+    donor = next(
+        (x for x in inventory
+         if x["facility_id"] == proposal["donor_id"]
+         and x["medicine_id"] == proposal["medicine_id"]),
+        None
+    )
+
+    receiver = next(
+        (x for x in inventory
+         if x["facility_id"] == proposal["receiver_id"]
+         and x["medicine_id"] == proposal["medicine_id"]),
+        None
+    )
+
+    if donor is None or receiver is None:
+        raise HTTPException(status_code=404, detail="Inventory record not found")
+
+    donor_usage = get_average_usage(donor)
+    donor_safe_limit = donor["safety_stock"] + donor_usage * 7
+    available_stock = donor["stock"] - donor_safe_limit
+
+    receiver_usage = get_average_usage(receiver)
+    receiver_target = (
+        receiver_usage * receiver["lead_time"]
+        + receiver["safety_stock"]
+    )
+    receiver_need = receiver_target - receiver["stock"]
+
+    quantity = int(proposal["quantity"])
+    safe_quantity = min(
+        quantity,
+        int(max(0, available_stock)),
+        int(max(0, receiver_need))
+    )
+
+    if safe_quantity <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Transfer is no longer safe or required. Generate new proposals."
+        )
+
+    before_predictions = get_stockout_predictions()
+
+    before_critical = sum(
+        p["risk"] == "CRITICAL" for p in before_predictions
+    )
+
+    donor["stock"] -= safe_quantity
+    receiver["stock"] += safe_quantity
+
+    after_predictions = get_stockout_predictions()
+
+    after_critical = sum(
+        p["risk"] == "CRITICAL" for p in after_predictions
+    )
+
+    donor_before = next(
+        p for p in before_predictions
+        if p["facility_id"] == donor["facility_id"]
+        and p["medicine_id"] == donor["medicine_id"]
+    )
+
+    receiver_before = next(
+        p for p in before_predictions
+        if p["facility_id"] == receiver["facility_id"]
+        and p["medicine_id"] == receiver["medicine_id"]
+    )
+
+    donor_after = next(
+        p for p in after_predictions
+        if p["facility_id"] == donor["facility_id"]
+        and p["medicine_id"] == donor["medicine_id"]
+    )
+
+    receiver_after = next(
+        p for p in after_predictions
+        if p["facility_id"] == receiver["facility_id"]
+        and p["medicine_id"] == receiver["medicine_id"]
+    )
+
+    proposal["status"] = "APPROVED"
+    proposal["approved_quantity"] = safe_quantity
+
+    return {
+        "message": "Transfer approved and inventory updated",
+        "medicine": proposal["medicine"],
+        "quantity_transferred": safe_quantity,
+        "from_facility": proposal["from_facility"],
+        "to_facility": proposal["to_facility"],
+        "before": {
+            "donor": donor_before,
+            "receiver": receiver_before,
+            "critical_alerts": before_critical
+        },
+        "after": {
+            "donor": donor_after,
+            "receiver": receiver_after,
+            "critical_alerts": after_critical
+        }
+    }
+
+
+@app.post("/api/transfers/{proposal_id}/reject")
+def reject_transfer(proposal_id: int):
+
+    proposal = next(
+        (p for p in transfer_proposals
+         if p["proposal_id"] == proposal_id),
+        None
+    )
+
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Transfer proposal not found")
+
+    if proposal["status"] != "PENDING":
+        raise HTTPException(status_code=400, detail="This proposal has already been processed")
+
+    proposal["status"] = "REJECTED"
+
+    return {
+        "message": "Transfer proposal rejected",
+        "proposal_id": proposal_id,
+        "status": "REJECTED"
+    }

@@ -20,3 +20,11 @@ export const resetSimulation = () => api.post("/reset");
 export const createTransfers = () => api.post("/transfers");
 
 export default api;
+export const getTransfers = () => api.get("/transfers");
+export const approveTransfer = (id) =>
+  api.post(`/transfers/${id}/approve`);
+
+export const rejectTransfer = (id) =>
+  api.post(`/transfers/${id}/reject`);
+
+

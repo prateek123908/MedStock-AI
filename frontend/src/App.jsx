@@ -18,7 +18,8 @@ import {
   getDashboard, getInventory, getPredictions,
   getExpiry, getRedistribution, getProcurement,
   getInsights, simulateCrisis, resetSimulation,
-  createTransfers
+  createTransfers, getTransfers,
+  approveTransfer, rejectTransfer
 } from "./services/api";
 
 import "./App.css";
@@ -279,31 +280,177 @@ function PredictionsPage({ predictions }) {
   );
 }
 
-function RedistributionPage({ transfers, onGenerate }) {
+
+function RedistributionPage({ transfers, onGenerate, onApprove, onReject }) {
+  const [impact, setImpact] = useState(null);
+  const [processing, setProcessing] = useState(null);
+  const [error, setError] = useState("");
+
+  const handleApprove = async (id) => {
+    setProcessing(id);
+    setError("");
+    setImpact(null);
+
+    try {
+      const result = await onApprove(id);
+      setImpact(result);
+    } catch (err) {
+      setError(
+        err.response?.data?.detail || "Unable to approve transfer."
+      );
+    } finally {
+      setProcessing(null);
+    }
+  };
+
+  const handleReject = async (id) => {
+    setProcessing(id);
+    setError("");
+
+    try {
+      await onReject(id);
+    } catch (err) {
+      setError(
+        err.response?.data?.detail || "Unable to reject transfer."
+      );
+    } finally {
+      setProcessing(null);
+    }
+  };
+
   return (
     <section className="panel">
       <div className="panel-heading">
-        <div><h3>Medicine Rescue Network</h3><p>Potential donor-to-receiver stock matches</p></div>
-        <button className="primary-btn" onClick={onGenerate}><ArrowLeftRight size={16}/> Generate Proposals</button>
+        <div>
+          <h3>Medicine Rescue Network</h3>
+          <p>Potential donor-to-receiver stock matches</p>
+        </div>
+
+        <button className="primary-btn" onClick={() => {
+          setImpact(null);
+          setError("");
+          onGenerate();
+        }}>
+          <ArrowLeftRight size={16} />
+          Generate Proposals
+        </button>
       </div>
-      {transfers.length ? transfers.map((item, i) => (
-        <div className="transfer-card" key={i}>
-          <div className="transfer-medicine"><Package size={20}/><strong>{item.medicine}</strong><Status value={item.status}/></div>
-          <div className="transfer-route">
-            <div><small>DONOR FACILITY</small><strong>{item.from_facility}</strong></div>
-            <ArrowLeftRight color="#22d3ee" size={22}/>
-            <div><small>RECEIVER FACILITY</small><strong>{item.to_facility}</strong></div>
+
+      {error && <p className="error-message">{error}</p>}
+
+      {transfers.length ? transfers.map((item) => (
+        <div className="transfer-card" key={item.proposal_id}>
+          <div className="transfer-medicine">
+            <Package size={20} />
+            <strong>{item.medicine}</strong>
+            <Status value={item.status} />
           </div>
+
+          <div className="transfer-route">
+            <div>
+              <small>DONOR FACILITY</small>
+              <strong>{item.from_facility}</strong>
+            </div>
+
+            <ArrowLeftRight color="#22d3ee" size={22} />
+
+            <div>
+              <small>RECEIVER FACILITY</small>
+              <strong>{item.to_facility}</strong>
+            </div>
+          </div>
+
           <div className="transfer-bottom">
             <strong>{item.quantity} units recommended</strong>
-            <span>{item.receiver_days_left} days of stock remaining at receiver</span>
+            <span>
+              {item.receiver_days_left} days of stock remaining at receiver
+            </span>
           </div>
+
           <p>{item.reason}</p>
+
+          {item.status === "PENDING" && (
+            <div className="transfer-actions">
+              <button
+                className="primary-btn"
+                disabled={processing !== null}
+                onClick={() => handleApprove(item.proposal_id)}
+              >
+                {processing === item.proposal_id
+                  ? "Processing..."
+                  : "Approve Transfer"}
+              </button>
+
+              <button
+                className="secondary-btn"
+                disabled={processing !== null}
+                onClick={() => handleReject(item.proposal_id)}
+              >
+                Reject
+              </button>
+            </div>
+          )}
+
+          {item.status === "APPROVED" && (
+            <p className="success-message">
+              Transfer completed: {item.approved_quantity ?? item.quantity} units transferred.
+            </p>
+          )}
+
+          {item.status === "REJECTED" && (
+            <p className="error-message">This proposal was rejected.</p>
+          )}
         </div>
-      )) : <p className="empty">No transfer proposals generated yet.</p>}
+      )) : (
+        <p className="empty">No transfer proposals generated yet.</p>
+      )}
+
+      {impact && (
+        <div className="impact-panel">
+          <h3>Transfer Impact Report</h3>
+          <p>
+            {impact.quantity_transferred} units of {impact.medicine} transferred successfully.
+          </p>
+
+          <div className="impact-grid">
+            <div>
+              <small>DONOR STOCK</small>
+              <h3>
+                {impact.before.donor.stock} → {impact.after.donor.stock}
+              </h3>
+              <span>{impact.from_facility}</span>
+            </div>
+
+            <div>
+              <small>RECEIVER STOCK</small>
+              <h3>
+                {impact.before.receiver.stock} → {impact.after.receiver.stock}
+              </h3>
+              <span>{impact.to_facility}</span>
+            </div>
+
+            <div>
+              <small>RECEIVER DAYS LEFT</small>
+              <h3>
+                {impact.before.receiver.days_left} → {impact.after.receiver.days_left}
+              </h3>
+              <span>Days of stock coverage</span>
+            </div>
+
+            <div>
+              <small>CRITICAL ALERTS</small>
+              <h3>
+                {impact.before.critical_alerts} → {impact.after.critical_alerts}
+              </h3>
+              <span>Across all facilities</span>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
+
 
 function ProcurementPage({ procurement }) {
   return (
@@ -356,28 +503,34 @@ export default function App() {
   const [message, setMessage] = useState("");
 
   const refresh = useCallback(async () => {
-    try {
-      setError("");
-      const results = await Promise.all([
-        getDashboard(), getInventory(), getPredictions(),
-        getExpiry(), getRedistribution(), getProcurement(),
-        getInsights()
-      ]);
+  try {
+    setError("");
 
-      setDashboard(results[0].data);
-      setInventory(results[1].data);
-      setPredictions(results[2].data);
-      setExpiry(results[3].data);
-      setTransfers(results[4].data);
-      setProcurement(results[5].data);
-      setInsights(results[6].data);
-    } catch (err) {
-      setError("Cannot connect to the backend. Check that FastAPI is running on port 8000.");
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const results = await Promise.all([
+      getDashboard(),
+      getInventory(),
+      getPredictions(),
+      getExpiry(),
+      getTransfers(),
+      getProcurement(),
+      getInsights()
+    ]);
+
+    setDashboard(results[0].data);
+    setInventory(results[1].data);
+    setPredictions(results[2].data);
+    setExpiry(results[3].data);
+    setTransfers(results[4].data);
+    setProcurement(results[5].data);
+    setInsights(results[6].data);
+
+  } catch (err) {
+    setError("Cannot connect to the backend. Check that FastAPI is running on port 8000.");
+    console.error(err);
+  } finally {
+    setLoading(false);
+  }
+}, []);
 
   useEffect(() => {
     refresh();
@@ -413,6 +566,24 @@ export default function App() {
     }
   }
 
+  async function handleApproveTransfer(id) {
+  const response = await approveTransfer(id);
+
+  await refresh();
+
+  setMessage("Transfer approved and inventory updated.");
+
+  return response.data;
+}
+
+async function handleRejectTransfer(id) {
+  await rejectTransfer(id);
+
+  await refresh();
+
+  setMessage("Transfer proposal rejected successfully.");
+}
+
   let content;
 
   if (active === "dashboard") {
@@ -422,7 +593,14 @@ export default function App() {
   } else if (active === "predictions") {
     content = <PredictionsPage predictions={predictions}/>;
   } else if (active === "redistribution") {
-    content = <RedistributionPage transfers={transfers} onGenerate={generateTransfers}/>;
+    content = (
+  <RedistributionPage
+    transfers={transfers}
+    onGenerate={generateTransfers}
+    onApprove={handleApproveTransfer}
+    onReject={handleRejectTransfer}
+  />
+);
   } else if (active === "procurement") {
     content = <ProcurementPage procurement={procurement}/>;
   } else {
