@@ -1,8 +1,18 @@
 
-from fastapi import FastAPI, HTTPException
+import json
+import copy
+from fastapi import FastAPI, HTTPException, Depends, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
-from .data import facilities, medicines, inventory, batches, consumption_history
+from .data import (
+    facilities,
+    medicines,
+    inventory,
+    batches,
+    consumption_history
+)
+
 from .engine import (
     get_stockout_predictions,
     get_expiry_alerts,
@@ -12,21 +22,45 @@ from .engine import (
     get_average_usage
 )
 
+from .database import Base, engine, get_db
+from .models import User, AuditLog
+from .auth import router as auth_router, get_current_user, require_admin
+
+
 app = FastAPI(
     title="MedStock AI",
     description="Predictive Medicine Supply Intelligence Platform"
 )
 
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
 )
 
-transfer_proposals = []
 
+@app.on_event("startup")
+def create_tables():
+    Base.metadata.create_all(bind=engine)
+
+
+app.include_router(auth_router)
+
+
+protected = APIRouter(
+    dependencies=[Depends(get_current_user)]
+)
+
+transfer_proposals = []
+# Store original demo data for complete reset
+INITIAL_INVENTORY = copy.deepcopy(inventory)
+INITIAL_CONSUMPTION_HISTORY = copy.deepcopy(consumption_history)
 
 @app.get("/")
 def home():
@@ -36,9 +70,8 @@ def home():
     }
 
 
-@app.get("/api/dashboard")
+@protected.get("/dashboard")
 def dashboard():
-
     predictions = get_stockout_predictions()
     expiry = get_expiry_alerts()
     transfers = get_redistribution_recommendations()
@@ -59,14 +92,13 @@ def dashboard():
     }
 
 
-@app.get("/api/facilities")
+@protected.get("/facilities")
 def get_facilities():
     return facilities
 
 
-@app.get("/api/inventory")
+@protected.get("/inventory")
 def get_inventory():
-
     results = []
 
     for item in inventory:
@@ -85,39 +117,38 @@ def get_inventory():
     return results
 
 
-@app.get("/api/predictions")
+@protected.get("/predictions")
 def predictions():
     return get_stockout_predictions()
 
 
-@app.get("/api/expiry")
+@protected.get("/expiry")
 def expiry():
     return get_expiry_alerts()
 
 
-@app.get("/api/redistribution")
+@protected.get("/redistribution")
 def redistribution():
     return get_redistribution_recommendations()
 
 
-@app.get("/api/procurement")
+@protected.get("/procurement")
 def procurement():
     return get_procurement_recommendations()
 
 
-@app.get("/api/insights")
+@protected.get("/insights")
 def insights():
     return get_decision_insights()
 
 
-@app.get("/api/batches")
+@protected.get("/batches")
 def get_batches():
     return batches
 
 
-@app.post("/api/simulate")
+@protected.post("/simulate")
 def simulate_crisis():
-
     target = next(
         x for x in inventory
         if x["facility_id"] == 1 and x["medicine_id"] == 1
@@ -142,26 +173,31 @@ def simulate_crisis():
     }
 
 
-@app.post("/api/reset")
+
+@protected.post("/reset")
 def reset_simulation():
 
-    target = next(
-        x for x in inventory
-        if x["facility_id"] == 1 and x["medicine_id"] == 1
+    # Restore original inventory
+    inventory[:] = copy.deepcopy(INITIAL_INVENTORY)
+
+    # Restore original consumption history
+    consumption_history.clear()
+    consumption_history.update(
+        copy.deepcopy(INITIAL_CONSUMPTION_HISTORY)
     )
 
-    target["daily_usage"] = 2
+    # Clear all transfer proposals
+    transfer_proposals.clear()
 
-    consumption_history[(1, 1)] = [
-        max(0, 2 + ((i % 5) - 2))
-        for i in range(30)
-    ]
+    return {
+        "message": "Demo reset successfully",
+        "inventory_restored": True,
+        "consumption_history_restored": True,
+        "transfers_cleared": True
+    }
 
-    return {"message": "Simulation reset"}
 
-
-
-@app.post("/api/transfers")
+@protected.post("/transfers")
 def create_transfers():
     proposals = get_redistribution_recommendations()
 
@@ -180,14 +216,21 @@ def create_transfers():
     }
 
 
-@app.get("/api/transfers")
+@protected.get("/transfers")
 def get_transfers():
     return transfer_proposals
 
 
-@app.post("/api/transfers/{proposal_id}/approve")
-def approve_transfer(proposal_id: int):
-
+# ADMIN ONLY: Approve transfer
+@protected.post(
+    "/transfers/{proposal_id}/approve",
+    dependencies=[Depends(require_admin)]
+)
+def approve_transfer(
+    proposal_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     proposal = next(
         (p for p in transfer_proposals
          if p["proposal_id"] == proposal_id),
@@ -195,10 +238,10 @@ def approve_transfer(proposal_id: int):
     )
 
     if proposal is None:
-        raise HTTPException(status_code=404, detail="Transfer proposal not found")
+        raise HTTPException(404, "Transfer proposal not found")
 
     if proposal["status"] != "PENDING":
-        raise HTTPException(status_code=400, detail="This proposal has already been processed")
+        raise HTTPException(400, "This proposal has already been processed")
 
     donor = next(
         (x for x in inventory
@@ -215,7 +258,7 @@ def approve_transfer(proposal_id: int):
     )
 
     if donor is None or receiver is None:
-        raise HTTPException(status_code=404, detail="Inventory record not found")
+        raise HTTPException(404, "Inventory record not found")
 
     donor_usage = get_average_usage(donor)
     donor_safe_limit = donor["safety_stock"] + donor_usage * 7
@@ -226,9 +269,11 @@ def approve_transfer(proposal_id: int):
         receiver_usage * receiver["lead_time"]
         + receiver["safety_stock"]
     )
+
     receiver_need = receiver_target - receiver["stock"]
 
     quantity = int(proposal["quantity"])
+
     safe_quantity = min(
         quantity,
         int(max(0, available_stock)),
@@ -237,8 +282,8 @@ def approve_transfer(proposal_id: int):
 
     if safe_quantity <= 0:
         raise HTTPException(
-            status_code=400,
-            detail="Transfer is no longer safe or required. Generate new proposals."
+            400,
+            "Transfer is no longer safe or required. Generate new proposals."
         )
 
     before_predictions = get_stockout_predictions()
@@ -283,6 +328,21 @@ def approve_transfer(proposal_id: int):
     proposal["status"] = "APPROVED"
     proposal["approved_quantity"] = safe_quantity
 
+    audit = AuditLog(
+        actor_id=user.id,
+        action="TRANSFER_APPROVED",
+        details=json.dumps({
+            "proposal_id": proposal_id,
+            "medicine": proposal["medicine"],
+            "quantity": safe_quantity,
+            "from_facility": proposal["from_facility"],
+            "to_facility": proposal["to_facility"]
+        })
+    )
+
+    db.add(audit)
+    db.commit()
+
     return {
         "message": "Transfer approved and inventory updated",
         "medicine": proposal["medicine"],
@@ -302,9 +362,16 @@ def approve_transfer(proposal_id: int):
     }
 
 
-@app.post("/api/transfers/{proposal_id}/reject")
-def reject_transfer(proposal_id: int):
-
+# ADMIN ONLY: Reject transfer
+@protected.post(
+    "/transfers/{proposal_id}/reject",
+    dependencies=[Depends(require_admin)]
+)
+def reject_transfer(
+    proposal_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     proposal = next(
         (p for p in transfer_proposals
          if p["proposal_id"] == proposal_id),
@@ -312,15 +379,98 @@ def reject_transfer(proposal_id: int):
     )
 
     if proposal is None:
-        raise HTTPException(status_code=404, detail="Transfer proposal not found")
+        raise HTTPException(404, "Transfer proposal not found")
 
     if proposal["status"] != "PENDING":
-        raise HTTPException(status_code=400, detail="This proposal has already been processed")
+        raise HTTPException(400, "This proposal has already been processed")
 
     proposal["status"] = "REJECTED"
+
+    audit = AuditLog(
+        actor_id=user.id,
+        action="TRANSFER_REJECTED",
+        details=json.dumps({
+            "proposal_id": proposal_id,
+            "medicine": proposal["medicine"],
+            "from_facility": proposal["from_facility"],
+            "to_facility": proposal["to_facility"]
+        })
+    )
+
+    db.add(audit)
+    db.commit()
 
     return {
         "message": "Transfer proposal rejected",
         "proposal_id": proposal_id,
         "status": "REJECTED"
     }
+
+
+# ADMIN ONLY: Get all audit logs
+@protected.get(
+    "/audit-logs",
+    dependencies=[Depends(require_admin)]
+)
+def get_audit_logs(
+    db: Session = Depends(get_db)
+):
+    logs = (
+        db.query(AuditLog)
+        .order_by(AuditLog.created_at.desc())
+        .all()
+    )
+
+    results = []
+
+    for log in logs:
+        user = db.query(User).filter(
+            User.id == log.actor_id
+        ).first()
+
+        results.append({
+            "id": log.id,
+            "actor_id": log.actor_id,
+            "username": user.username if user else "Unknown",
+            "action": log.action,
+            "details": json.loads(log.details),
+            "created_at": log.created_at.isoformat() if log.created_at else None
+        })
+
+    return {
+        "total": len(results),
+        "logs": results
+    }
+
+
+# ADMIN ONLY: Get one audit log
+@protected.get(
+    "/audit-logs/{log_id}",
+    dependencies=[Depends(require_admin)]
+)
+def get_audit_log(
+    log_id: int,
+    db: Session = Depends(get_db)
+):
+    log = db.query(AuditLog).filter(
+        AuditLog.id == log_id
+    ).first()
+
+    if log is None:
+        raise HTTPException(404, "Audit log not found")
+
+    user = db.query(User).filter(
+        User.id == log.actor_id
+    ).first()
+
+    return {
+        "id": log.id,
+        "actor_id": log.actor_id,
+        "username": user.username if user else "Unknown",
+        "action": log.action,
+        "details": json.loads(log.details),
+        "created_at": log.created_at.isoformat() if log.created_at else None
+    }
+
+
+app.include_router(protected, prefix="/api")

@@ -7,19 +7,27 @@ import {
   ShoppingCart,
   Activity,
   HeartPulse,
-  ShieldCheck
+  ShieldCheck,
+  ClipboardList
 } from "lucide-react";
 
 const menu = [
   { name: "Command Center", icon: LayoutDashboard, id: "dashboard" },
   { name: "Inventory", icon: Package, id: "inventory" },
   { name: "Predictions", icon: BrainCircuit, id: "predictions" },
+  { name: "Healthcare Network", icon: Activity, id: "network" },
   { name: "Redistribution", icon: ArrowLeftRight, id: "redistribution" },
   { name: "Procurement", icon: ShoppingCart, id: "procurement" },
   { name: "AI Insights", icon: Activity, id: "insights" }
 ];
+export default function Sidebar({ active, setActive, isAdmin }) {
+  const visibleMenu = isAdmin
+  ? [
+    ...menu,
+        { name: "Audit Logs", icon: ClipboardList, id: "audit-logs" }
+      ]
+    : menu;
 
-export default function Sidebar({ active, setActive }) {
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -35,7 +43,7 @@ export default function Sidebar({ active, setActive }) {
       <div className="menu-label">WORKSPACE</div>
 
       <nav>
-        {menu.map(item => {
+        {visibleMenu.map(item => {
           const Icon = item.icon;
 
           return (
@@ -60,6 +68,7 @@ export default function Sidebar({ active, setActive }) {
           </div>
           <span className="online-dot"></span>
         </div>
+
         <small className="version">MEDSTOCK AI · MVP 1.0</small>
       </div>
     </aside>

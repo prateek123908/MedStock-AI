@@ -6,3 +6,7 @@ numpy
 scikit-learn
 pydantic
 python-multipart
+sqlalchemy
+pwdlib[argon2]
+PyJWT
+python-dotenv
