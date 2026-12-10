@@ -1,4 +1,4 @@
-
+import os
 import json
 import copy
 from fastapi import FastAPI, HTTPException, Depends, APIRouter
@@ -24,7 +24,12 @@ from .engine import (
 
 from .database import Base, engine, get_db
 from .models import User, AuditLog
-from .auth import router as auth_router, get_current_user, require_admin
+from .auth import (
+    router as auth_router,
+    get_current_user,
+    require_admin,
+    password_hash
+)
 
 
 app = FastAPI(
@@ -32,13 +37,19 @@ app = FastAPI(
     description="Predictive Medicine Supply Intelligence Platform"
 )
 
+frontend_url = os.getenv("FRONTEND_URL")
+
+allowed_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173"
+]
+
+if frontend_url:
+    allowed_origins.append(frontend_url.rstrip("/"))
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
@@ -46,9 +57,65 @@ app.add_middleware(
 
 
 @app.on_event("startup")
-def create_tables():
+def create_tables_and_admin():
     Base.metadata.create_all(bind=engine)
 
+    admin_username = os.getenv("MEDSTOCK_ADMIN_USERNAME")
+    admin_email = os.getenv("MEDSTOCK_ADMIN_EMAIL")
+    admin_password = os.getenv("MEDSTOCK_ADMIN_PASSWORD")
+
+    if not admin_username or not admin_email or not admin_password:
+        print("Admin environment variables missing. Admin setup skipped.")
+        return
+
+    admin_username = admin_username.strip()
+    admin_email = admin_email.strip().lower()
+
+    if len(admin_username) < 3 or len(admin_password) < 8:
+        raise RuntimeError("Invalid admin credentials configuration.")
+
+    db_generator = get_db()
+    db = next(db_generator)
+
+    try:
+        existing_user = db.query(User).filter(
+            (User.username == admin_username) |
+            (User.email == admin_email)
+        ).first()
+
+        if existing_user:
+            if (
+                existing_user.username == admin_username
+                and existing_user.email == admin_email
+                and existing_user.role == "ADMIN"
+            ):
+                print("Admin account already exists.")
+                return
+
+            raise RuntimeError(
+                "Admin username/email already belongs to another account. "
+                "Use unique admin credentials."
+            )
+
+        admin = User(
+            username=admin_username,
+            email=admin_email,
+            hashed_password=password_hash.hash(admin_password),
+            role="ADMIN",
+            is_active=True
+        )
+
+        db.add(admin)
+        db.commit()
+
+        print("Initial admin account created successfully.")
+
+    except Exception:
+        db.rollback()
+        raise
+
+    finally:
+        db_generator.close()
 
 app.include_router(auth_router)
 
