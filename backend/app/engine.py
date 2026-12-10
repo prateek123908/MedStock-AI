@@ -58,44 +58,113 @@ def get_expiry_alerts():
     today = date.today()
     results = []
 
-    for batch in batches:
-        expiry = date.fromisoformat(batch["expiry_date"])
-        days_left = (expiry - today).days
+    # Group batches by facility and medicine.
+    grouped_batches = {}
 
-        item = next(
+    for batch in batches:
+        key = (batch["facility_id"], batch["medicine_id"])
+        grouped_batches.setdefault(key, []).append(batch)
+
+    for (facility_id, medicine_id), group in grouped_batches.items():
+
+        inventory_item = next(
             (
-                x for x in inventory
-                if x["facility_id"] == batch["facility_id"]
-                and x["medicine_id"] == batch["medicine_id"]
+                item for item in inventory
+                if item["facility_id"] == facility_id
+                and item["medicine_id"] == medicine_id
             ),
             None
         )
 
-        if item is None:
+        if inventory_item is None:
             continue
 
-        usage = get_average_usage(item)
-        demand_before_expiry = usage * max(0, days_left)
+        usage = get_average_usage(inventory_item)
 
-        estimated_waste = max(
-            0, batch["quantity"] - demand_before_expiry
-        )
+        # Prepare batches in FEFO order.
+        batch_records = []
 
-        if days_left <= 30 and estimated_waste > 0:
-            results.append({
-                "facility": get_facility(batch["facility_id"])["name"],
-                "medicine": get_medicine(batch["medicine_id"])["name"],
+        for batch in group:
+            expiry = date.fromisoformat(batch["expiry_date"])
+            days_left = (expiry - today).days
+
+            batch_records.append({
                 "quantity": batch["quantity"],
+                "remaining": float(batch["quantity"]),
                 "expiry_date": batch["expiry_date"],
                 "days_left": days_left,
-                "estimated_waste": round(estimated_waste, 1)
+                "estimated_waste": 0
             })
+
+        batch_records.sort(key=lambda x: x["days_left"])
+
+        # Already-expired batches cannot be consumed.
+        for batch in batch_records:
+            if batch["days_left"] < 0:
+                batch["estimated_waste"] = batch["remaining"]
+                batch["remaining"] = 0
+
+        # Simulate daily consumption using FEFO:
+        # First Expiry, First Out.
+        max_days = max(
+            [max(0, batch["days_left"]) for batch in batch_records],
+            default=0
+        )
+
+        for day in range(max_days):
+            demand = usage
+
+            for batch in batch_records:
+                if batch["days_left"] <= day:
+                    continue
+
+                if demand <= 0:
+                    break
+
+                consumed = min(batch["remaining"], demand)
+
+                batch["remaining"] -= consumed
+                demand -= consumed
+
+            # Remaining stock expires after its last usable day.
+            for batch in batch_records:
+                if batch["days_left"] == day + 1:
+                    batch["estimated_waste"] = batch["remaining"]
+                    batch["remaining"] = 0
+
+        for batch in batch_records:
+            estimated_waste = batch["estimated_waste"]
+
+            if batch["days_left"] <= 30 and estimated_waste > 0:
+                results.append({
+                    "facility": get_facility(facility_id)["name"],
+                    "medicine": get_medicine(medicine_id)["name"],
+                    "quantity": batch["quantity"],
+                    "expiry_date": batch["expiry_date"],
+                    "days_left": batch["days_left"],
+                    "estimated_waste": round(estimated_waste, 1)
+                })
 
     return results
 
 
 def get_redistribution_recommendations():
     recommendations = []
+
+    # Track donor stock already allocated to other facilities.
+    remaining_surplus = {}
+
+    for item in inventory:
+        usage = get_average_usage(item)
+
+        surplus = max(
+            0,
+            item["stock"]
+            - item["safety_stock"]
+            - usage * 7
+        )
+
+        remaining_surplus[id(item)] = surplus
 
     for receiver in inventory:
         receiver_usage = get_average_usage(receiver)
@@ -121,20 +190,13 @@ def get_redistribution_recommendations():
             continue
 
         donors = [
-            x for x in inventory
-            if x["medicine_id"] == medicine_id
-            and x["facility_id"] != receiver["facility_id"]
+            item for item in inventory
+            if item["medicine_id"] == medicine_id
+            and item["facility_id"] != receiver["facility_id"]
         ]
 
         for donor in donors:
-            donor_usage = get_average_usage(donor)
-
-            donor_surplus = max(
-                0,
-                donor["stock"]
-                - donor["safety_stock"]
-                - donor_usage * 7
-            )
+            donor_surplus = remaining_surplus[id(donor)]
 
             if donor_surplus <= 0:
                 continue
@@ -163,6 +225,8 @@ def get_redistribution_recommendations():
                 "status": "PENDING"
             })
 
+            # Reserve the recommended quantity immediately.
+            remaining_surplus[id(donor)] -= transfer_quantity
             required -= transfer_quantity
 
             if required <= 0:

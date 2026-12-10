@@ -1,5 +1,6 @@
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -7,7 +8,8 @@ from pwdlib import PasswordHash
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .database import get_db
@@ -16,6 +18,7 @@ from .models import User
 load_dotenv()
 
 SECRET_KEY = os.getenv("MEDSTOCK_SECRET_KEY")
+
 if not SECRET_KEY:
     raise RuntimeError("MEDSTOCK_SECRET_KEY is missing from backend/.env")
 
@@ -33,41 +36,78 @@ class RegisterRequest(BaseModel):
     email: str = Field(min_length=5, max_length=120)
     password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value):
+        value = value.strip().lower()
+
+        if len(value) < 3:
+            raise ValueError("Username must contain at least 3 characters")
+
+        if not re.fullmatch(r"[a-z0-9_.-]+", value):
+            raise ValueError(
+                "Username can contain only letters, numbers, dots, underscores and hyphens"
+            )
+
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value):
+        value = value.strip().lower()
+
+        pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+        if not re.fullmatch(pattern, value):
+            raise ValueError("Enter a valid email address")
+
+        return value
+
 
 def make_token(user):
     payload = {
         "sub": str(user.id),
-        "role": user.role,
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+        "exp": datetime.now(timezone.utc)
+        + timedelta(minutes=ACCESS_TOKEN_MINUTES)
     }
+
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
 @router.post("/register")
 def register(data: RegisterRequest, db: Session = Depends(get_db)):
-    email = data.email.strip().lower()
-    username = data.username.strip()
-
-    if "@" not in email:
-        raise HTTPException(status_code=400, detail="Enter a valid email address")
 
     existing = db.query(User).filter(
-        (User.username == username) | (User.email == email)
+        (User.username == data.username)
+        | (User.email == data.email)
     ).first()
 
     if existing:
-        raise HTTPException(status_code=409, detail="Username or email already registered")
+        raise HTTPException(
+            status_code=409,
+            detail="Username or email already registered"
+        )
 
     user = User(
-        username=username,
-        email=email,
+        username=data.username,
+        email=data.email,
         hashed_password=password_hash.hash(data.password),
-        role="OPERATOR"
+        role="OPERATOR",
+        is_active=True
     )
 
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail="Username or email already registered"
+        )
 
     return {
         "access_token": make_token(user),
@@ -82,13 +122,18 @@ def login(
     form: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db)
 ):
+
     identity = form.username.strip().lower()
 
     user = db.query(User).filter(
-        (User.username == identity) | (User.email == identity)
+        (User.username == identity)
+        | (User.email == identity)
     ).first()
 
-    if not user or not password_hash.verify(form.password, user.hashed_password):
+    if not user or not password_hash.verify(
+        form.password,
+        user.hashed_password
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username/email or password",
@@ -96,7 +141,10 @@ def login(
         )
 
     if not user.is_active:
-        raise HTTPException(status_code=403, detail="Account is disabled")
+        raise HTTPException(
+            status_code=403,
+            detail="Account is disabled"
+        )
 
     return {
         "access_token": make_token(user),
@@ -110,10 +158,17 @@ def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ):
+
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM]
+        )
+
         user_id = int(payload["sub"])
-    except (jwt.InvalidTokenError, KeyError, ValueError):
+
+    except (jwt.InvalidTokenError, KeyError, ValueError, TypeError):
         raise HTTPException(
             status_code=401,
             detail="Invalid or expired login session",
@@ -123,21 +178,28 @@ def get_current_user(
     user = db.query(User).filter(User.id == user_id).first()
 
     if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="User account unavailable")
+        raise HTTPException(
+            status_code=401,
+            detail="User account unavailable"
+        )
 
     return user
 
 
 def require_admin(user=Depends(get_current_user)):
+
     if user.role != "ADMIN":
         raise HTTPException(
             status_code=403,
             detail="Administrator permission required"
         )
+
     return user
+
 
 @router.get("/me")
 def current_user_details(user=Depends(get_current_user)):
+
     return {
         "id": user.id,
         "username": user.username,
