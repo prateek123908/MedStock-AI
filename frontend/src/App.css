@@ -581,3 +581,196 @@ footer {
     grid-template-columns: 1fr;
   }
 }
+
+/* MOBILE RESPONSIVE NAVIGATION */
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 76px;
+    padding: 7px 8px;
+    flex-direction: row;
+    background: #0d1828;
+    border-right: none;
+    border-top: 1px solid #1d2b3f;
+    overflow: hidden;
+  }
+
+  .brand,
+  .menu-label,
+  .sidebar-bottom {
+    display: none;
+  }
+
+  .sidebar nav {
+    display: flex;
+    flex: 1;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .sidebar nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-item {
+    flex: 0 0 68px;
+    min-width: 68px;
+    height: 60px;
+    padding: 6px 3px;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    font-size: 9px;
+    text-align: center;
+    border-radius: 8px;
+  }
+
+  .nav-item span {
+    display: block;
+    white-space: nowrap;
+    font-size: 9px;
+  }
+
+  .nav-item.active {
+    box-shadow: inset 0 3px #22d3ee;
+  }
+
+  .main-content {
+    margin-left: 0;
+    padding-bottom: 85px;
+    min-width: 0;
+  }
+
+  .topbar {
+    padding: 0 14px;
+    height: 75px;
+  }
+
+  .topbar h1 {
+    font-size: 16px;
+  }
+
+  .topbar p {
+    font-size: 10px;
+  }
+
+  .environment-badge {
+    display: none;
+  }
+
+  .page-content {
+    padding: 18px 13px 25px;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .stat-card {
+    padding: 13px;
+    min-width: 0;
+  }
+
+  .stat-card h2 {
+    font-size: 23px;
+  }
+
+  .content-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel {
+    padding: 14px;
+    min-width: 0;
+  }
+
+  .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .action-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .action-toolbar > div {
+    flex-wrap: wrap;
+  }
+
+  .transfer-route {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 420px) {
+  .header-actions {
+    gap: 6px;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .avatar {
+    width: 32px;
+    height: 32px;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat-top {
+    font-size: 10px;
+  }
+
+  .stat-card h2 {
+    font-size: 21px;
+  }
+
+  .impact-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .sidebar nav {
+    gap: 3px;
+  }
+
+  .nav-item {
+    flex: 0 0 68px;
+    min-width: 68px;
+    padding: 6px 2px;
+    overflow: hidden;
+  }
+
+  .nav-item span {
+    display: block;
+    width: 64px;
+    max-width: 64px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 8px;
+    text-align: center;
+  }
+
+  .sidebar nav {
+    scroll-snap-type: x mandatory;
+  }
+
+  .nav-item {
+    scroll-snap-align: start;
+  }
+}
