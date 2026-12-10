@@ -390,8 +390,8 @@ function Dashboard({ data, predictions, expiry, insights }) {
           <p>Monitor shortages, expiry risks and redistribution opportunities.</p>
         </div>
         <span className="date-label">
-          <Activity size={15} /> Network monitoring active
-        </span>
+  <Activity size={15} /> Demo network monitoring active
+</span>
       </div>
 
       <div className="stats-grid">
@@ -1270,7 +1270,7 @@ export default function App() {
           <div className="action-toolbar">
             <span>
               <span className="online-dot"></span>
-              SIMULATED HEALTHCARE NETWORK
+              Demo HEALTHCARE NETWORK
             </span>
 
             <div>

@@ -23,7 +23,7 @@ export default function Header({ active, refresh }) {
       <div className="header-actions">
         <div className="environment-badge">
           <span className="online-dot"></span>
-          LIVE SIMULATION
+          Demo SIMULATION
         </div>
 
         <button className="icon-btn" onClick={refresh} title="Refresh data">
